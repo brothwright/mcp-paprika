@@ -258,6 +258,64 @@ describe("PaprikaClient", () => {
       expect(error.cause).toBeInstanceOf(ZodError);
     });
 
+    it("HTTP 200 error envelope (login throttle) errs with PaprikaAuthError carrying Paprika's message, not retried", async () => {
+      let calls = 0;
+      server.use(
+        http.post(AUTH_URL, () => {
+          calls++;
+          return HttpResponse.json({
+            error: { code: 5000, message: "Too many attempts. Please wait a few minutes and try again." },
+          });
+        }),
+      );
+
+      const client = new PaprikaClient("test@example.com", "password");
+
+      const error = (await client.authenticate())._unsafeUnwrapErr();
+      expect(error).toBeInstanceOf(PaprikaAuthError);
+      expect(error.message).toBe(
+        "Authentication failed: Too many attempts. Please wait a few minutes and try again. (code 5000)",
+      );
+      expect(error.cause).toBeUndefined();
+      expect(calls).toBe(1);
+    });
+
+    it("HTTP 200 error envelope without a code errs with PaprikaAuthError carrying the message", async () => {
+      server.use(
+        http.post(AUTH_URL, () => {
+          return HttpResponse.json({ error: { message: "Invalid email or password." } });
+        }),
+      );
+
+      const client = new PaprikaClient("test@example.com", "password");
+
+      const error = (await client.authenticate())._unsafeUnwrapErr();
+      expect(error).toBeInstanceOf(PaprikaAuthError);
+      expect(error.message).toBe("Authentication failed: Invalid email or password.");
+    });
+
+    it("a request's 401 re-auth that hits an error envelope surfaces the login error", async () => {
+      let logins = 0;
+      server.use(
+        http.post(AUTH_URL, () => {
+          logins++;
+          if (logins === 1) return HttpResponse.json({ result: { token: "expired-token" } });
+          return HttpResponse.json({ error: { code: 5000, message: "Too many attempts." } });
+        }),
+        http.get(`${API_BASE}/recipes/`, () => {
+          return new HttpResponse(null, { status: 401 });
+        }),
+      );
+
+      const client = new PaprikaClient("test@example.com", "password");
+      (await client.authenticate())._unsafeUnwrap();
+
+      const error = (await client.listRecipes())._unsafeUnwrapErr();
+      expect(error).toBeInstanceOf(PaprikaAuthError);
+      expect(error.message).toBe("Authentication failed: Too many attempts. (code 5000)");
+      expect(logins).toBe(2);
+    });
+
     it("transient network failure during auth retries then succeeds (#158)", async () => {
       let calls = 0;
       server.use(

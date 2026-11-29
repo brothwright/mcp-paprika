@@ -50,6 +50,10 @@ This split is not cosmetic; the two halves disagree on encoding:
 - **Login is form-encoded.** Credentials go up as `application/x-www-form-urlencoded`,
   not JSON and not multipart. The endpoint returns a bearer token that authorizes
   all subsequent v2 requests.
+- **A rejected login can still be HTTP 200.** The login throttle answers
+  `200 {"error":{"code":5000,"message":"Too many attempts. ..."}}` rather than a
+  4xx. The client maps that error body to a `PaprikaAuthError` carrying Paprika's
+  message and does not retry it, since another attempt only extends the lockout.
 - **Everything else is gzipped multipart.** v2 writes do not send JSON bodies
   directly; see below.
 

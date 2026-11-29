@@ -387,6 +387,23 @@ export class PaprikaClient {
       }
 
       const json: unknown = await response.json();
+
+      // A rejected login can also come back as HTTP 200 with an `{ error: { code,
+      // message } }` body instead of `{ result }` — e.g. Paprika's login throttle,
+      // `200 {"error":{"code":5000,"message":"Too many attempts. ..."}}`. Surface
+      // Paprika's own message as a PaprikaAuthError rather than letting the parse
+      // below throw an opaque ZodError. Not retried: retrying a throttled login
+      // only extends the lockout.
+      const errorEnvelope = ERROR_ENVELOPE_SCHEMA.safeParse(json);
+      if (errorEnvelope.success) {
+        const { code, message } = errorEnvelope.data.error;
+        throw new PaprikaAuthError(
+          code === undefined
+            ? `Authentication failed: ${message}`
+            : `Authentication failed: ${message} (code ${code.toString()})`,
+        );
+      }
+
       const data = AuthResponseSchema.parse(json);
       this.token = data.result.token;
     };
@@ -395,8 +412,8 @@ export class PaprikaClient {
     // backoff) so a transient network/5xx failure at startup retries instead of
     // failing on the first blip. The circuit breaker is intentionally NOT
     // applied — startup auth is one-shot, not a hot path. Non-retryable errors
-    // (PaprikaAuthError on bad creds, ZodError on a malformed body) are not
-    // matched by the policy and escape immediately. Once the bounded retries
+    // (PaprikaAuthError on bad creds or an HTTP 200 error envelope, ZodError on a
+    // malformed body) are not matched by the policy and escape immediately. Once the bounded retries
     // are exhausted, the mapper surfaces a clean PaprikaAuthError (preserving
     // the underlying cause) rather than the internal retry marker.
     return traceResultAsync(getTracer(), "paprika.login", { attributes: PAPRIKA_CLIENT_ATTR }, () =>
